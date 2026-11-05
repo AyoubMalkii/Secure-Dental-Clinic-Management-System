@@ -1,32 +1,51 @@
 # OralCare Secure
 
-React + FastAPI starter for the secure dental clinic platform.
+React + FastAPI secure dental clinic platform. The security design is documented in Deliverable 5; `backend/docs/security-design.md` maps every D5 decision to the code and the test that proves it.
 
-## Run locally
+## Run locally (Windows PowerShell)
 
-1. Start PostgreSQL with `docker compose up -d database`, or keep the backend's SQLite development default.
-2. In `backend`, create and activate a virtual environment, then run `pip install -r requirements.txt`.
-3. Copy `.env.example` to `.env`, set a unique `JWT_SECRET`, then start the API: `uvicorn app.main:app --host 127.0.0.1 --port 8001 --reload`.
-4. In `frontend`, run `npm install` then `npm run dev`.
+1. Backend environment (once), from the project folder:
+   ```powershell
+   python -m venv .venv
+   .venv\Scripts\python.exe -m pip install -r backend\requirements.txt
+   copy backend\.env.example backend\.env
+   ```
+   Put a long random `JWT_SECRET` in `backend\.env` (for example the output of `python -c "import secrets; print(secrets.token_urlsafe(48))"`). Without `DATABASE_URL` the API uses a local SQLite file.
+2. Start the API from `backend`:
+   ```powershell
+   ..\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8001 --reload
+   ```
+3. Start the frontend from `frontend`: `npm ci` (once), then `npm run dev`. Open `http://localhost:5173` in Chrome or Edge.
 
-The frontend starts at `http://localhost:5173`; the API health endpoint is `http://localhost:8001/api/v1/health`.
-
-Run the backend security evidence suite with `.venv\Scripts\python.exe -m pytest -q` after completing the backend setup.
+Optional local services: create `secrets\db_password.txt` with a random value, then `docker compose up -d database clamav`. Set `CLAMAV_HOST=localhost` in `backend\.env` to scan uploads with ClamAV.
 
 ## First administrator and sign-in
 
-The application opens on a sign-in page. It does not let a user choose a role in the browser. Create the first administrator from the `backend` directory, choosing a unique password of at least 14 characters:
+Administrators are created only on the server, never through the web app. From `backend`, with a password of 14 to 64 characters that is not common and does not contain the clinic name, a role name or the word "password":
 
 ```powershell
-..\.venv\Scripts\python.exe scripts\create_admin.py admin@clinic.example "replace-with-a-unique-password"
+..\.venv\Scripts\python.exe scripts\create_admin.py admin@clinic.example "your-own-long-passphrase"
 ```
 
-Sign in with that account. The authenticated `/api/v1/me` response determines the portal: administrator, receptionist, or dentist. An administrator can create receptionist and dentist accounts from **Staff accounts**.
+At first sign-in the administrator links an authenticator app (TOTP). Administrator functions stay locked until this is done, and every later administrator sign-in asks for the 6-digit code. Staff accounts created by the administrator must choose their own password at first sign-in.
 
-## Role-based access
+## Security tests
 
-The app opens on a staff sign-in page. After authentication, the API returns the account role and the frontend shows the corresponding receptionist, dentist, or administrator workspace. Roles are enforced on the API for every protected request; changing a browser URL does not grant access.
+From the project folder:
+
+```powershell
+.venv\Scripts\python.exe -m pytest -q
+```
+
+The tests use their own temporary database and never touch `oralcare-dev.db`. `backend/tests/test_security_contract.py` is the D4 evidence (EV-05); `backend/tests/test_d5_design.py` checks each "How to check" entry of D5 and the permission matrix.
+
+## Deployment files
+
+- `deploy/nginx/oralcare.conf`: HTTPS, HSTS and Content-Security-Policy in front of the API and the built frontend.
+- `deploy/postgres/roles.sql`: least-privilege database accounts; the audit table is append-only for the application.
+- `deploy/backup/backup.sh` and `restore-test.md`: nightly encrypted off-site backup and the monthly restore test.
+- `docker-compose.yml`: PostgreSQL with its password in a Docker secret, and ClamAV.
 
 ## Important security note
 
-This is a development starter, not a deployed medical system. Configure HTTPS, PostgreSQL credentials, secrets, backup encryption, audit database permissions, rate limits, secure uploads, and production logging before any shared deployment. Test only systems and environments you are authorized to test.
+This is a university project, not a certified medical system. Test only systems and environments you are authorized to test, and never use real patient data.

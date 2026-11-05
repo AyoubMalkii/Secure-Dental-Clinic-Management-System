@@ -10,19 +10,22 @@ def initialize_schema():
     PostgreSQL deployments should use a versioned migration tool; this compatibility
     step prevents a classroom SQLite database from breaking when the starter evolves.
     """
+    from . import models  # noqa: F401  (registers every table on Base.metadata)
     Base.metadata.create_all(bind=engine)
     if not settings.database_url.startswith("sqlite"):
         return
     inspector = inspect(engine)
-    if not inspector.has_table("users"):
-        return
-    user_columns = {column["name"] for column in inspector.get_columns("users")}
-    audit_columns = {column["name"] for column in inspector.get_columns("audit_events")} if inspector.has_table("audit_events") else set()
     migrations = []
-    if "failed_login_count" not in user_columns: migrations.append("ALTER TABLE users ADD COLUMN failed_login_count INTEGER NOT NULL DEFAULT 0")
-    if "locked_until" not in user_columns: migrations.append("ALTER TABLE users ADD COLUMN locked_until DATETIME")
-    if "old_value" not in audit_columns and audit_columns: migrations.append("ALTER TABLE audit_events ADD COLUMN old_value TEXT")
-    if "new_value" not in audit_columns and audit_columns: migrations.append("ALTER TABLE audit_events ADD COLUMN new_value TEXT")
+    for table in Base.metadata.sorted_tables:
+        existing = {column["name"] for column in inspector.get_columns(table.name)}
+        for column in table.columns:
+            if column.name in existing: continue
+            statement = f"ALTER TABLE {table.name} ADD COLUMN {column.name} {column.type.compile(engine.dialect)}"
+            default = column.default.arg if column.default is not None and column.default.is_scalar else None
+            if isinstance(default, bool): statement += f" DEFAULT {int(default)}"
+            elif isinstance(default, (int, float)): statement += f" DEFAULT {default}"
+            elif isinstance(default, str): statement += " DEFAULT '" + default.replace("'", "''") + "'"
+            migrations.append(statement)
     if migrations:
         with engine.begin() as connection:
             for statement in migrations: connection.execute(text(statement))

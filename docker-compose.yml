@@ -1,11 +1,26 @@
+# Local services for development. No password is written in this file (D5 2.5): Docker reads it from
+# secrets/db_password.txt, which is gitignored. Create it once with a long random value, for example:
+#   python -c "import secrets; print(secrets.token_urlsafe(32))" > secrets/db_password.txt
 services:
   database:
     image: postgres:16-alpine
     environment:
       POSTGRES_DB: oralcare
-      POSTGRES_USER: oralcare
-      POSTGRES_PASSWORD: change-me-before-any-shared-use
-    ports: ["5432:5432"]
+      POSTGRES_USER: oralcare_owner
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_password
+    secrets: [db_password]
+    # Bound to this machine only; on the production host the database has no published port at all.
+    ports: ["127.0.0.1:5432:5432"]
     volumes: ["postgres_data:/var/lib/postgresql/data"]
+
+  # Malware scanner for uploads (SR-10). Set CLAMAV_HOST=localhost in backend/.env to use it.
+  clamav:
+    image: clamav/clamav:1.4
+    ports: ["127.0.0.1:3310:3310"]
+
+secrets:
+  db_password:
+    file: ./secrets/db_password.txt
+
 volumes:
   postgres_data:
