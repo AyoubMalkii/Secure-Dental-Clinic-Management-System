@@ -8,7 +8,7 @@ from ..context import as_utc
 from ..database import get_db
 from ..dependencies import require_admin
 from ..models import Appointment, AuditEvent, ReviewFlag, Role, User
-from ..schemas import ReviewFlagUpdate, StaffCreate, StaffUpdate
+from ..schemas import PathId, ReviewFlagUpdate, StaffCreate, StaffUpdate
 from ..security import generate_temporary_password, hash_password, password_policy_error
 from ..services.audit import record_event
 from .auth import revoke_all_sessions
@@ -49,7 +49,7 @@ def create_staff(payload: StaffCreate, request: Request, db: Session = Depends(g
 
 
 @router.patch("/staff/{staff_id}")
-def update_staff(staff_id: int, payload: StaffUpdate, request: Request, db: Session = Depends(get_db)):
+def update_staff(staff_id: PathId, payload: StaffUpdate, request: Request, db: Session = Depends(get_db)):
     account = get_staff(db, staff_id); changes = payload.model_dump(exclude_none=True)
     if "email" in changes:
         changes["email"] = changes["email"].lower()
@@ -63,7 +63,7 @@ def update_staff(staff_id: int, payload: StaffUpdate, request: Request, db: Sess
 
 
 @router.patch("/staff/{staff_id}/deactivate")
-def deactivate_staff(staff_id: int, request: Request, db: Session = Depends(get_db)):
+def deactivate_staff(staff_id: PathId, request: Request, db: Session = Depends(get_db)):
     account = get_staff(db, staff_id)
     account.is_active = False; db.commit(); revoke_all_sessions(db, account)
     record_event(db, request.state.user, "staff_account_deactivated", "user", str(account.id), "active", "inactive")
@@ -71,7 +71,7 @@ def deactivate_staff(staff_id: int, request: Request, db: Session = Depends(get_
 
 
 @router.post("/staff/{staff_id}/reset-password")
-def reset_password(staff_id: int, request: Request, db: Session = Depends(get_db)):
+def reset_password(staff_id: PathId, request: Request, db: Session = Depends(get_db)):
     account = get_staff(db, staff_id); temporary = generate_temporary_password()
     account.password_hash = hash_password(temporary); account.must_change_password = True
     account.temporary_password_expires_at = datetime.now(timezone.utc) + timedelta(hours=get_settings().temporary_password_hours)
@@ -83,7 +83,7 @@ def reset_password(staff_id: int, request: Request, db: Session = Depends(get_db
 
 
 @router.post("/staff/{staff_id}/unlock")
-def unlock_staff(staff_id: int, request: Request, db: Session = Depends(get_db)):
+def unlock_staff(staff_id: PathId, request: Request, db: Session = Depends(get_db)):
     account = get_staff(db, staff_id); account.locked_until = None; account.failed_login_count = 0; db.commit()
     record_event(db, request.state.user, "staff_account_unlocked", "user", str(account.id))
     return staff_view(account)
@@ -106,7 +106,7 @@ def review_flags(request: Request, db: Session = Depends(get_db)):
 
 
 @router.patch("/review-flags/{flag_id}")
-def close_review_flag(flag_id: int, payload: ReviewFlagUpdate, request: Request, db: Session = Depends(get_db)):
+def close_review_flag(flag_id: PathId, payload: ReviewFlagUpdate, request: Request, db: Session = Depends(get_db)):
     flag = db.get(ReviewFlag, flag_id)
     if not flag: raise HTTPException(status_code=404, detail="Review flag not found")
     old = flag.status; flag.status = payload.status; db.commit()

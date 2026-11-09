@@ -2,7 +2,6 @@
 import uuid
 from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Depends, Form, HTTPException, Request, Response, status
-from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.orm import Session
 from ..config import get_settings
 from ..context import as_utc
@@ -74,22 +73,24 @@ def require_same_site_request(request: Request, db: Session, action: str):
 
 
 @public.post("/token")
-def login(request: Request, response: Response, form: OAuth2PasswordRequestForm = Depends(),
-          otp: str | None = Form(default=None, max_length=6), db: Session = Depends(get_db)):
+def login(request: Request, response: Response,
+          username: str = Form(min_length=3, max_length=255), password: str = Form(min_length=1, max_length=128),
+          otp: str | None = Form(default=None, pattern=r"^[0-9]{6}$"), db: Session = Depends(get_db)):
+    # Bounded fields: a 200,000-character password used to reach the hashing library and fail with a 500.
     require_same_site_request(request, db, "login")
     s = get_settings(); now = utcnow(); ip = request.client.host if request.client else "unknown"
     if not throttle.ip_allowed(ip):
         record_event(db, None, "login_rate_limited", "ip", ip, outcome="denied"); raise failed(LOCKED, 429)
-    email = form.username.strip().lower()[:255]
+    email = username.strip().lower()
     user = db.query(User).filter(User.email == email).first()
     if user is None:
-        verify_password(form.password, DUMMY_HASH)
+        verify_password(password, DUMMY_HASH)
         if throttle.unknown_email_locked(email): raise failed(LOCKED, 429)
         throttle.register_unknown_failure(email)
         record_event(db, None, "login_failed", "email", "unknown", outcome="failure"); raise failed()
     if as_utc(user.locked_until) and as_utc(user.locked_until) > now:
         record_event(db, user, "login_blocked_locked", "user", str(user.id), outcome="denied"); raise failed(LOCKED, 429)
-    password_ok = verify_password(form.password, user.password_hash)
+    password_ok = verify_password(password, user.password_hash)
     expired_temporary = user.must_change_password and as_utc(user.temporary_password_expires_at) and as_utc(user.temporary_password_expires_at) < now
     if not password_ok or not user.is_active or expired_temporary:
         user.failed_login_count += 1
@@ -117,7 +118,7 @@ def refresh(request: Request, response: Response, db: Session = Depends(get_db))
     s = get_settings()
     require_same_site_request(request, db, "refresh")
     raw = request.cookies.get(s.refresh_cookie_name)
-    if not raw: raise failed("Session expired")
+    if not raw or len(raw) > 128: raise failed("Session expired")
     stored = db.query(RefreshToken).filter(RefreshToken.token_hash == hash_refresh_token(raw)).first()
     if stored is None: clear_refresh_cookie(response); raise failed("Session expired")
     user = db.get(User, stored.user_id)

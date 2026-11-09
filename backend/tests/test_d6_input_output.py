@@ -83,3 +83,37 @@ def test_login_from_the_app_still_works(client):
 def test_cross_site_form_cannot_change_data(client):
     response = client.post("/api/v1/patients", headers={"Origin": "http://127.0.0.1:8899", "Content-Type": "text/plain"}, content=b'{"full_name":"CSRF Patient"}')
     assert response.status_code == 401
+
+
+# ---------------------------------------------------------------- 1. Route inventory: every input bounded
+
+import pytest  # noqa: E402
+
+HUGE_ID = "99999999999999999999"
+
+
+@pytest.mark.parametrize("path", [f"/api/v1/patients/{HUGE_ID}/basic", f"/api/v1/documents/{HUGE_ID}", f"/api/v1/patients/{HUGE_ID}/treatment-records",
+                                  "/api/v1/patients/0/basic", "/api/v1/patients/-5/basic", f"/api/v1/appointments?dentist_id={HUGE_ID}",
+                                  f"/api/v1/patients/search?dentist_id={HUGE_ID}"])
+def test_out_of_range_ids_are_rejected_not_500(client, path):
+    assert client.get(path, headers=auth(client, "reception@example.test")).status_code == 422
+
+
+def test_out_of_range_id_in_a_body_is_rejected(client):
+    body = {"patient_id": int(HUGE_ID), "dentist_id": 1, "starts_at": "2030-01-01T09:00:00Z"}
+    assert client.post("/api/v1/appointments", headers=auth(client, "reception@example.test"), json=body).status_code == 422
+
+
+@pytest.mark.parametrize("data", [{"username": "reception@example.test", "password": "A" * 200_000},
+                                  {"username": "x" * 10_000, "password": "whatever"},
+                                  {"username": "reception@example.test", "password": "CorrectHorseBattery1", "otp": "12345678901"},
+                                  {"username": "reception@example.test", "password": ""}])
+def test_sign_in_fields_are_bounded(client, data):
+    response = client.post("/api/v1/auth/token", data=data, headers={"X-Requested-With": "XMLHttpRequest"})
+    assert response.status_code == 422 and "A" * 100 not in response.text
+
+
+def test_oversized_refresh_cookie_is_refused(client):
+    from app.config import get_settings
+    client.cookies.set(get_settings().refresh_cookie_name, "x" * 5000)
+    assert client.post("/api/v1/auth/refresh", headers={"X-Requested-With": "XMLHttpRequest"}).status_code == 401

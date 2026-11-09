@@ -9,7 +9,7 @@ from ..database import get_db
 from ..dependencies import current_user, require_roles
 from ..models import Appointment, Patient, Prescription, Role, TreatmentRecord, User
 from ..policies import PatientAccessPolicy, get_patient_or_404
-from ..schemas import (AppointmentStatus, PatientBasicUpdate, PatientClinicalUpdate, PatientCreate, PrescriptionCreate,
+from ..schemas import (MAX_ID, AppointmentStatus, PathId, PatientBasicUpdate, PatientClinicalUpdate, PatientCreate, PrescriptionCreate,
                        PrescriptionUpdate, TreatmentRecordCreate, TreatmentRecordUpdate)
 from ..services.audit import record_event
 
@@ -47,7 +47,7 @@ def register_patient(payload: PatientCreate, user: User = Depends(require_roles(
 @router.get("/patients/search")
 def search_patients(user: User = Depends(require_roles(Role.RECEPTIONIST, Role.DENTIST, Role.ADMIN)), db: Session = Depends(get_db),
                     name: str | None = Query(default=None, min_length=2, max_length=100), appointment_date: date | None = None,
-                    dentist_id: int | None = Query(default=None, gt=0), appointment_status: AppointmentStatus | None = None):
+                    dentist_id: int | None = Query(default=None, gt=0, le=MAX_ID), appointment_status: AppointmentStatus | None = None):
     """FR-11: results are filtered by the access policy, then by the requested criteria."""
     policy = PatientAccessPolicy(db, user); query = policy.scope(db.query(Patient))
     if name:
@@ -75,7 +75,7 @@ def search_patients(user: User = Depends(require_roles(Role.RECEPTIONIST, Role.D
 
 
 @router.get("/patients/{patient_id}/basic")
-def patient_basic(patient_id: int, request: Request, db: Session = Depends(get_db)):
+def patient_basic(patient_id: PathId, request: Request, db: Session = Depends(get_db)):
     user = request.state.user; patient = get_patient_or_404(db, patient_id); policy = PatientAccessPolicy(db, user)
     policy.require(policy.can_view_basic(patient), patient, "view_basic")
     record_event(db, user, "patient_basic_view", "patient", str(patient.id))
@@ -83,7 +83,7 @@ def patient_basic(patient_id: int, request: Request, db: Session = Depends(get_d
 
 
 @router.patch("/patients/{patient_id}/basic")
-def update_patient_basic(patient_id: int, payload: PatientBasicUpdate, request: Request, db: Session = Depends(get_db)):
+def update_patient_basic(patient_id: PathId, payload: PatientBasicUpdate, request: Request, db: Session = Depends(get_db)):
     user = request.state.user; patient = get_patient_or_404(db, patient_id); policy = PatientAccessPolicy(db, user)
     policy.require(policy.can_edit_basic(patient), patient, "edit_basic")
     changes = payload.model_dump(exclude_unset=True)
@@ -103,7 +103,7 @@ def clinical_view(patient: Patient) -> dict:
 
 @router.get("/patients/{patient_id}")
 @router.get("/patients/{patient_id}/clinical")
-def patient_clinical(patient_id: int, request: Request, db: Session = Depends(get_db)):
+def patient_clinical(patient_id: PathId, request: Request, db: Session = Depends(get_db)):
     user = request.state.user; patient = get_patient_or_404(db, patient_id); policy = PatientAccessPolicy(db, user)
     policy.require(policy.can_view_clinical(patient), patient, "view_clinical")
     record_event(db, user, "patient_record_view", "patient", str(patient.id))
@@ -111,7 +111,7 @@ def patient_clinical(patient_id: int, request: Request, db: Session = Depends(ge
 
 
 @router.patch("/patients/{patient_id}/clinical")
-def update_patient_clinical(patient_id: int, payload: PatientClinicalUpdate, request: Request, db: Session = Depends(get_db)):
+def update_patient_clinical(patient_id: PathId, payload: PatientClinicalUpdate, request: Request, db: Session = Depends(get_db)):
     user = request.state.user; patient = get_patient_or_404(db, patient_id); policy = PatientAccessPolicy(db, user)
     policy.require(policy.can_edit_clinical(patient), patient, "edit_clinical")
     changes = payload.model_dump(exclude_unset=True)
@@ -131,7 +131,7 @@ def record_view(record: TreatmentRecord) -> dict:
 
 
 @router.get("/patients/{patient_id}/treatment-records")
-def clinical_history(patient_id: int, request: Request, db: Session = Depends(get_db)):
+def clinical_history(patient_id: PathId, request: Request, db: Session = Depends(get_db)):
     user = request.state.user; patient = get_patient_or_404(db, patient_id); policy = PatientAccessPolicy(db, user)
     policy.require(policy.can_view_clinical(patient), patient, "view_history")
     records = db.query(TreatmentRecord).filter(TreatmentRecord.patient_id == patient.id).order_by(TreatmentRecord.visit_date.desc()).all()
@@ -140,7 +140,7 @@ def clinical_history(patient_id: int, request: Request, db: Session = Depends(ge
 
 
 @router.post("/patients/{patient_id}/treatment-records", status_code=status.HTTP_201_CREATED)
-def create_treatment_record(patient_id: int, payload: TreatmentRecordCreate, request: Request, db: Session = Depends(get_db)):
+def create_treatment_record(patient_id: PathId, payload: TreatmentRecordCreate, request: Request, db: Session = Depends(get_db)):
     user = request.state.user; patient = get_patient_or_404(db, patient_id); policy = PatientAccessPolicy(db, user)
     policy.require(policy.can_edit_clinical(patient), patient, "create_treatment_record")
     if payload.visit_date > date.today(): raise HTTPException(status_code=422, detail="visit_date cannot be in the future")
@@ -158,7 +158,7 @@ def get_record_for(db: Session, user: User, record_id: int, action: str) -> Trea
 
 
 @router.patch("/treatment-records/{record_id}")
-def update_treatment_record(record_id: int, payload: TreatmentRecordUpdate, request: Request, db: Session = Depends(get_db)):
+def update_treatment_record(record_id: PathId, payload: TreatmentRecordUpdate, request: Request, db: Session = Depends(get_db)):
     user = request.state.user; record = get_record_for(db, user, record_id, "edit_treatment_record")
     changes = payload.model_dump(exclude_unset=True)
     if not changes: raise HTTPException(status_code=422, detail="Nothing to update")
@@ -177,7 +177,7 @@ def prescription_view(p: Prescription) -> dict:
 
 
 @router.get("/patients/{patient_id}/prescriptions")
-def list_prescriptions(patient_id: int, request: Request, db: Session = Depends(get_db)):
+def list_prescriptions(patient_id: PathId, request: Request, db: Session = Depends(get_db)):
     user = request.state.user; patient = get_patient_or_404(db, patient_id); policy = PatientAccessPolicy(db, user)
     policy.require(policy.can_view_clinical(patient), patient, "view_prescriptions")
     record_event(db, user, "clinical_history_view", "prescription", f"patient {patient.id}")
@@ -185,7 +185,7 @@ def list_prescriptions(patient_id: int, request: Request, db: Session = Depends(
 
 
 @router.post("/patients/{patient_id}/prescriptions", status_code=status.HTTP_201_CREATED)
-def create_prescription(patient_id: int, payload: PrescriptionCreate, request: Request, db: Session = Depends(get_db)):
+def create_prescription(patient_id: PathId, payload: PrescriptionCreate, request: Request, db: Session = Depends(get_db)):
     user = request.state.user; patient = get_patient_or_404(db, patient_id); policy = PatientAccessPolicy(db, user)
     policy.require(policy.can_edit_clinical(patient), patient, "create_prescription")
     record = db.get(TreatmentRecord, payload.treatment_record_id)
@@ -196,7 +196,7 @@ def create_prescription(patient_id: int, payload: PrescriptionCreate, request: R
 
 
 @router.patch("/prescriptions/{prescription_id}")
-def update_prescription(prescription_id: int, payload: PrescriptionUpdate, request: Request, db: Session = Depends(get_db)):
+def update_prescription(prescription_id: PathId, payload: PrescriptionUpdate, request: Request, db: Session = Depends(get_db)):
     user = request.state.user; prescription = db.get(Prescription, prescription_id)
     if not prescription: raise HTTPException(status_code=404, detail="Prescription not found")
     patient = get_patient_or_404(db, prescription.patient_id); policy = PatientAccessPolicy(db, user)

@@ -8,6 +8,7 @@ from ..database import get_db
 from ..dependencies import current_user
 from ..models import Document
 from ..policies import PatientAccessPolicy, get_patient_or_404
+from ..schemas import PathId
 from ..services import files
 from ..services.audit import record_event
 
@@ -20,7 +21,7 @@ def document_view(d: Document) -> dict:
 
 
 @router.post("/patients/{patient_id}/documents", status_code=status.HTTP_201_CREATED)
-async def upload_document(patient_id: int, request: Request, file: UploadFile = File(...),
+async def upload_document(patient_id: PathId, request: Request, file: UploadFile = File(...),
                           category: Literal["xray", "medical_report", "prescription", "other"] = Form(...), db: Session = Depends(get_db)):
     user = request.state.user; patient = get_patient_or_404(db, patient_id); policy = PatientAccessPolicy(db, user)
     policy.require(policy.can_upload_document(patient), patient, "upload_document")
@@ -39,14 +40,14 @@ async def upload_document(patient_id: int, request: Request, file: UploadFile = 
 
 
 @router.get("/patients/{patient_id}/documents")
-def list_documents(patient_id: int, request: Request, db: Session = Depends(get_db)):
+def list_documents(patient_id: PathId, request: Request, db: Session = Depends(get_db)):
     user = request.state.user; patient = get_patient_or_404(db, patient_id); policy = PatientAccessPolicy(db, user)
     policy.require(policy.can_view_documents(patient), patient, "list_documents")
     return [document_view(d) for d in db.query(Document).filter(Document.patient_id == patient.id).order_by(Document.id.desc()).all()]
 
 
 @router.get("/documents/{document_id}")
-def download_document(document_id: int, request: Request, db: Session = Depends(get_db)):
+def download_document(document_id: PathId, request: Request, db: Session = Depends(get_db)):
     """The only way to obtain a file: there is no static or direct URL to the storage folder (T-05)."""
     user = request.state.user; document = db.get(Document, document_id)
     if not document: raise HTTPException(status_code=404, detail="Document not found")

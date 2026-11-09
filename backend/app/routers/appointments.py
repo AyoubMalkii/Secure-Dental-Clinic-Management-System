@@ -1,12 +1,12 @@
 """Appointments and dentist schedules (FR-04, FR-05, FR-06, FR-25)."""
 from datetime import date, datetime, time, timedelta, timezone
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy.orm import Session
 from ..context import as_utc
 from ..database import get_db
 from ..dependencies import current_user, deny, require_roles
 from ..models import Appointment, DentistAvailability, Patient, Role, User
-from ..schemas import AppointmentCreate, AppointmentStatus, AppointmentUpdate, AvailabilityUpdate
+from ..schemas import MAX_ID, AppointmentCreate, AppointmentStatus, AppointmentUpdate, AvailabilityUpdate, PathId
 from ..services.audit import record_event
 from .patients import require_dentist
 
@@ -55,7 +55,7 @@ def create_appointment(payload: AppointmentCreate, user: User = Depends(require_
 
 
 @router.patch("/appointments/{appointment_id}")
-def update_appointment(appointment_id: int, payload: AppointmentUpdate, user: User = Depends(require_roles(*FRONT_DESK)), db: Session = Depends(get_db)):
+def update_appointment(appointment_id: PathId, payload: AppointmentUpdate, user: User = Depends(require_roles(*FRONT_DESK)), db: Session = Depends(get_db)):
     """FR-05 and FR-25: reschedule, cancel or record a no-show; every change records who, when and old/new values."""
     appointment = db.get(Appointment, appointment_id)
     if not appointment: raise HTTPException(status_code=404, detail="Appointment not found")
@@ -74,7 +74,7 @@ def update_appointment(appointment_id: int, payload: AppointmentUpdate, user: Us
 
 @router.get("/appointments")
 def list_appointments(user: User = Depends(require_roles(Role.RECEPTIONIST, Role.DENTIST, Role.ADMIN)), db: Session = Depends(get_db),
-                      day: date | None = None, dentist_id: int | None = None, appointment_status: AppointmentStatus | None = None):
+                      day: date | None = None, dentist_id: int | None = Query(default=None, gt=0, le=MAX_ID), appointment_status: AppointmentStatus | None = None):
     """Front desk sees every appointment; a dentist sees only their own schedule (FR-06)."""
     query = db.query(Appointment)
     if user.role == Role.DENTIST: query = query.filter(Appointment.dentist_id == user.id)
@@ -100,14 +100,14 @@ def availability_view(db: Session, dentist_id: int) -> list[dict]:
 
 
 @router.get("/dentists/{dentist_id}/availability")
-def get_availability(dentist_id: int, request: Request, db: Session = Depends(get_db)):
+def get_availability(dentist_id: PathId, request: Request, db: Session = Depends(get_db)):
     user: User = request.state.user; require_dentist(db, dentist_id)
     if not (user.role in FRONT_DESK or user.id == dentist_id): deny(db, user, "availability", str(dentist_id))
     return availability_view(db, dentist_id)
 
 
 @router.put("/dentists/{dentist_id}/availability")
-def set_availability(dentist_id: int, payload: AvailabilityUpdate, request: Request, db: Session = Depends(get_db)):
+def set_availability(dentist_id: PathId, payload: AvailabilityUpdate, request: Request, db: Session = Depends(get_db)):
     user: User = request.state.user; require_dentist(db, dentist_id)
     if not (user.role == Role.ADMIN or user.id == dentist_id): deny(db, user, "availability", str(dentist_id))
     old = availability_view(db, dentist_id)

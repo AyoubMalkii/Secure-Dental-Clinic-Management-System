@@ -1,8 +1,13 @@
 """Request schemas: unknown fields are rejected and every field has type and length limits (D5 2.4, SR-03)."""
 from datetime import date, datetime, time, timedelta, timezone
-from typing import Literal
+from typing import Annotated, Literal
+from fastapi import Path
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
 
+# Every identifier is a positive integer that fits the database column: larger numbers used to
+# reach SQLite and fail with a 500 instead of a 422 (D6 route inventory).
+MAX_ID = 2_147_483_647
+PathId = Annotated[int, Path(gt=0, le=MAX_ID)]
 Name = Field(min_length=2, max_length=180)
 Phone = Field(default=None, pattern=r"^\+?[0-9 ()-]{6,20}$")
 ClinicalText = Field(default=None, max_length=5000)
@@ -31,7 +36,7 @@ class PatientCreate(Strict):
     date_of_birth: date | None = None
     phone: str | None = Phone
     email: EmailStr | None = None
-    assigned_dentist_id: int | None = Field(default=None, gt=0)
+    assigned_dentist_id: int | None = Field(default=None, gt=0, le=MAX_ID)
     _dob = field_validator("date_of_birth")(check_birth_date)
 
 
@@ -50,8 +55,8 @@ class PatientClinicalUpdate(Strict):
 
 
 class AppointmentCreate(Strict):
-    patient_id: int = Field(gt=0)
-    dentist_id: int = Field(gt=0)
+    patient_id: int = Field(gt=0, le=MAX_ID)
+    dentist_id: int = Field(gt=0, le=MAX_ID)
     starts_at: datetime
     duration_minutes: int = Field(default=30, ge=15, le=240)
     _start = field_validator("starts_at")(check_appointment_start)
@@ -100,7 +105,7 @@ class TreatmentRecordUpdate(Strict):
 
 
 class PrescriptionCreate(Strict):
-    treatment_record_id: int = Field(gt=0)
+    treatment_record_id: int = Field(gt=0, le=MAX_ID)
     medication: str = Field(min_length=2, max_length=200)
     dosage: str = Field(min_length=1, max_length=200)
     instructions: str | None = Field(default=None, max_length=2000)
