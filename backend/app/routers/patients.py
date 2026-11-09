@@ -50,7 +50,10 @@ def search_patients(user: User = Depends(require_roles(Role.RECEPTIONIST, Role.D
                     dentist_id: int | None = Query(default=None, gt=0), appointment_status: AppointmentStatus | None = None):
     """FR-11: results are filtered by the access policy, then by the requested criteria."""
     policy = PatientAccessPolicy(db, user); query = policy.scope(db.query(Patient))
-    if name: query = query.filter(Patient.full_name.ilike(f"%{name}%"))  # bound parameter, not string-built SQL
+    if name:
+        # Bound parameter, and LIKE metacharacters escaped so % and _ typed by the user match themselves (D6 2.1).
+        literal = name.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        query = query.filter(Patient.full_name.ilike(f"%{literal}%", escape="\\"))
     appointment_filters = []
     if appointment_date:
         appointment_filters += [Appointment.starts_at >= datetime.combine(appointment_date, time.min, tzinfo=timezone.utc),
