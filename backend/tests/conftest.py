@@ -57,7 +57,7 @@ def pytest_sessionfinish(session, exitstatus):
 def login(client, email, password=PASSWORD, otp=None):
     data = {"username": email, "password": password}
     if otp: data["otp"] = otp
-    return client.post("/api/v1/auth/token", data=data)
+    return client.post("/api/v1/auth/token", data=data, headers={"X-Requested-With": "XMLHttpRequest"})
 
 
 def auth(client, email, password=PASSWORD) -> dict:

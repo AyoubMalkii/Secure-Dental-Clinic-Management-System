@@ -57,3 +57,29 @@ def test_uninspectable_and_bomb_pdfs_are_rejected(client):
 
 def test_ordinary_compressed_pdf_is_still_accepted(client):
     assert upload(client, auth(client, "reception@example.test"), "report.pdf", BENIGN_PDF).status_code == 201
+
+
+# ---------------------------------------------------------------- 2.5 CSRF
+
+def test_cross_site_login_form_is_rejected(client):
+    """Login CSRF: a hostile page auto-submits a form that signs the victim in as the attacker."""
+    response = client.post("/api/v1/auth/token", headers={"Origin": "http://127.0.0.1:8899"},
+                           data={"username": "reception@example.test", "password": "CorrectHorseBattery1"})
+    assert response.status_code == 403 and "set-cookie" not in response.headers
+
+
+def test_login_from_a_foreign_origin_is_rejected_even_with_the_header(client):
+    response = client.post("/api/v1/auth/token", headers={"Origin": "http://127.0.0.1:8899", "X-Requested-With": "XMLHttpRequest"},
+                           data={"username": "reception@example.test", "password": "CorrectHorseBattery1"})
+    assert response.status_code == 403
+
+
+def test_login_from_the_app_still_works(client):
+    response = client.post("/api/v1/auth/token", headers={"Origin": "http://localhost:5173", "X-Requested-With": "XMLHttpRequest"},
+                           data={"username": "reception@example.test", "password": "CorrectHorseBattery1"})
+    assert response.status_code == 200
+
+
+def test_cross_site_form_cannot_change_data(client):
+    response = client.post("/api/v1/patients", headers={"Origin": "http://127.0.0.1:8899", "Content-Type": "text/plain"}, content=b'{"full_name":"CSRF Patient"}')
+    assert response.status_code == 401

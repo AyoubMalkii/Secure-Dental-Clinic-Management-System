@@ -24,7 +24,8 @@ function keep(session) { accessToken = session.access_token; return session; }
 export async function signIn(email, password, otp) {
   const form = new URLSearchParams({ username: email, password });
   if (otp) form.set('otp', otp);
-  return keep(await request('/auth/token', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: form }));
+  // The custom header proves the request comes from this app, not a cross-site form (login CSRF).
+  return keep(await request('/auth/token', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-Requested-With': 'XMLHttpRequest' }, body: form }));
 }
 // The custom header is what the server checks to refuse cross-site requests on the cookie route.
 export async function refreshSession() {

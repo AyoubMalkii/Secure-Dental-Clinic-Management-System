@@ -61,9 +61,22 @@ def session_payload(user: User, access_token: str) -> dict:
             "mfa_enrollment_required": user.role == Role.ADMIN and not user.mfa_enabled}
 
 
+def require_same_site_request(request: Request, db: Session, action: str):
+    """CSRF defence for the two routes that set or use the session cookie: sign-in and refresh.
+
+    A cross-site HTML form cannot add a custom header, and the browser always sends the real Origin,
+    so both must match before the request is processed (D5 2.4, ASVS V3.5.1, D6 2.5).
+    """
+    origin = request.headers.get("origin")
+    if request.headers.get("x-requested-with") != "XMLHttpRequest" or (origin and origin not in get_settings().allowed_origins):
+        record_event(db, None, f"{action}_rejected_csrf", "origin", origin or "none", outcome="denied")
+        raise HTTPException(status_code=403, detail="Access denied")
+
+
 @public.post("/token")
 def login(request: Request, response: Response, form: OAuth2PasswordRequestForm = Depends(),
           otp: str | None = Form(default=None, max_length=6), db: Session = Depends(get_db)):
+    require_same_site_request(request, db, "login")
     s = get_settings(); now = utcnow(); ip = request.client.host if request.client else "unknown"
     if not throttle.ip_allowed(ip):
         record_event(db, None, "login_rate_limited", "ip", ip, outcome="denied"); raise failed(LOCKED, 429)
@@ -102,12 +115,7 @@ def login(request: Request, response: Response, form: OAuth2PasswordRequestForm 
 @public.post("/refresh")
 def refresh(request: Request, response: Response, db: Session = Depends(get_db)):
     s = get_settings()
-    # The refresh cookie is the only credential the browser sends by itself, so this route needs a
-    # custom header (impossible in a cross-site form post) and an allowlisted Origin (D5 2.4, ASVS V3.5.1).
-    origin = request.headers.get("origin")
-    if request.headers.get("x-requested-with") != "XMLHttpRequest" or (origin and origin not in s.allowed_origins):
-        record_event(db, None, "refresh_rejected_csrf", "origin", origin or "none", outcome="denied")
-        raise HTTPException(status_code=403, detail="Access denied")
+    require_same_site_request(request, db, "refresh")
     raw = request.cookies.get(s.refresh_cookie_name)
     if not raw: raise failed("Session expired")
     stored = db.query(RefreshToken).filter(RefreshToken.token_hash == hash_refresh_token(raw)).first()
