@@ -11,6 +11,7 @@ import re
 import socket
 import struct
 import uuid
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
 from PIL import Image
@@ -22,7 +23,14 @@ TYPES = {  # extension -> (content type, magic bytes)
     ".jpg": ("image/jpeg", (b"\xff\xd8\xff",)),
     ".jpeg": ("image/jpeg", (b"\xff\xd8\xff",)),
 }
-PDF_ACTIVE_CONTENT = re.compile(rb"/(JavaScript|JS|Launch|EmbeddedFile|OpenAction|AA)\b")
+PDF_ACTIVE_CONTENT = re.compile(rb"/(JavaScript|JS|Launch|EmbeddedFile|OpenAction|AA|RichMedia|XFA)\b")
+# PDF names may spell any byte as #xx (/J#61vaScript is /JavaScript), and objects can sit inside
+# compressed streams, so both are decoded before the check (D6 2.4).
+PDF_NAME_ESCAPE = re.compile(rb"#([0-9A-Fa-f]{2})")
+PDF_STREAM = re.compile(rb"stream\r?\n(.*?)endstream", re.S)
+# Content we cannot decode and inspect is refused rather than trusted.
+PDF_UNINSPECTABLE = re.compile(rb"/(Encrypt|ASCIIHexDecode|ASCII85Decode|LZWDecode|RunLengthDecode|Crypt|AHx|A85|LZW|RL)\b")
+PDF_MAX_INFLATED_BYTES = 50 * 1024 * 1024
 MAX_IMAGE_PIXELS = 50_000_000
 
 
@@ -56,11 +64,30 @@ def validate_upload(filename: str | None, data: bytes) -> CleanFile:
     if not any(data.startswith(signature) for signature in signatures):
         raise UploadRejected(415, "File content does not match its extension", "magic_mismatch")
     if content_type == "application/pdf":
-        if PDF_ACTIVE_CONTENT.search(data): raise UploadRejected(422, "PDF files with active content are not accepted", "pdf_active_content")
+        check_pdf(data)
     else:
         data = reencode_image(data, "PNG" if content_type == "image/png" else "JPEG")
     scan_status = scan_for_malware(data)
     return CleanFile(data=data, content_type=content_type, extension=".jpg" if extension == ".jpeg" else extension, scan_status=scan_status)
+
+
+def pdf_layers(data: bytes) -> list[bytes]:
+    """The raw file plus every Flate-compressed stream, each with #xx name escapes decoded."""
+    layers, budget = [data], PDF_MAX_INFLATED_BYTES
+    for match in PDF_STREAM.finditer(data):
+        inflater = zlib.decompressobj()
+        try: inflated = inflater.decompress(match.group(1), budget + 1)
+        except zlib.error: continue  # not Flate (for example a JPEG image stream): nothing hidden in it
+        budget -= len(inflated)
+        if budget < 0 or inflater.unconsumed_tail: raise UploadRejected(422, "PDF compressed content is too large", "pdf_bomb")
+        layers.append(inflated)
+    return [PDF_NAME_ESCAPE.sub(lambda m: bytes([int(m.group(1), 16)]), layer) for layer in layers]
+
+
+def check_pdf(data: bytes):
+    for layer in pdf_layers(data):
+        if PDF_UNINSPECTABLE.search(layer): raise UploadRejected(422, "Encrypted or unusually encoded PDFs are not accepted", "pdf_uninspectable")
+        if PDF_ACTIVE_CONTENT.search(layer): raise UploadRejected(422, "PDF files with active content are not accepted", "pdf_active_content")
 
 
 def reencode_image(data: bytes, image_format: str) -> bytes:

@@ -21,3 +21,39 @@ def test_like_wildcards_match_literally(client):
     assert len(client.get("/api/v1/patients/search", params={"name": "Assigned"}, headers=headers).json()) == 1
     client.post("/api/v1/patients", headers=headers, json={"full_name": "Literal 100% Patient"})
     assert [p["full_name"] for p in client.get("/api/v1/patients/search", params={"name": "0%"}, headers=headers).json()] == ["Literal 100% Patient"]
+
+
+# ---------------------------------------------------------------- 2.4 Malicious upload
+
+import zlib  # noqa: E402
+
+HIDDEN = b"<</Type/Catalog/OpenAction<</S/JavaScript/JS(app.alert('XSS from PDF'))>>>>"
+HEX_ESCAPED_PDF = b"%PDF-1.7\n1 0 obj<</Type/Catalog/Open#41ction<</S/J#61vaScript/J#53(app.alert('XSS from PDF'))>>>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF"
+FLATE_PDF = b"%PDF-1.7\n1 0 obj<</Type/ObjStm/N 1/First 0/Filter/FlateDecode>>stream\n" + zlib.compress(HIDDEN) + b"\nendstream\nendobj\n%%EOF"
+BENIGN_PDF = b"%PDF-1.7\n1 0 obj<</Length 44/Filter/FlateDecode>>stream\n" + zlib.compress(b"BT /F1 12 Tf 72 712 Td (Lab results OK) Tj ET") + b"\nendstream\nendobj\n%%EOF"
+
+
+def upload(client, headers, name, data):
+    return client.post("/api/v1/patients/1/documents", headers=headers, files={"file": (name, data)}, data={"category": "medical_report"})
+
+
+def test_pdf_javascript_hidden_by_name_escapes_is_rejected(client):
+    response = upload(client, auth(client, "reception@example.test"), "lab-results.pdf", HEX_ESCAPED_PDF)
+    assert response.status_code == 422 and "active content" in response.json()["detail"]
+
+
+def test_pdf_javascript_hidden_in_compressed_stream_is_rejected(client):
+    response = upload(client, auth(client, "reception@example.test"), "referral.pdf", FLATE_PDF)
+    assert response.status_code == 422 and "active content" in response.json()["detail"]
+
+
+def test_uninspectable_and_bomb_pdfs_are_rejected(client):
+    headers = auth(client, "reception@example.test")
+    assert upload(client, headers, "hex.pdf", b"%PDF-1.7\n1 0 obj<</Filter/ASCIIHexDecode>>stream\n2F4A53>\nendstream endobj").status_code == 422
+    assert upload(client, headers, "locked.pdf", b"%PDF-1.7\ntrailer<</Encrypt 5 0 R>>").status_code == 422
+    bomb = b"%PDF-1.7\n1 0 obj<</Filter/FlateDecode>>stream\n" + zlib.compress(b"\0" * (60 * 1024 * 1024)) + b"\nendstream endobj"
+    assert upload(client, headers, "bomb.pdf", bomb).status_code == 422
+
+
+def test_ordinary_compressed_pdf_is_still_accepted(client):
+    assert upload(client, auth(client, "reception@example.test"), "report.pdf", BENIGN_PDF).status_code == 201
